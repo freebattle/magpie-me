@@ -1,0 +1,154 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { after, before, test } from 'node:test';
+import { createApp } from './server.mjs';
+
+const profile = {
+  name: '团队测试', readOnly: false, limits: [],
+  usage: { '7d': { calls: 25, errors: 1, input: 250, output: 200, cache_read: 300, cache_write: 50, cost: 1.2 } },
+  models: [{ id: 'codex/gpt-test', label: '测试模型' }],
+};
+const credentials = new Map([['test-scoped', 'id-a'], ['test-other', 'id-b'], ['test-unrestricted', 'id-c'], ['test-mixed', 'id-d'], ['test-empty', 'id-e']]);
+let lastAuth;
+let lastPath;
+let requestsQueried = 0;
+let revoked = false;
+const origin = 'https://me.example.test';
+const options = { publicOrigin: origin, secret: 'test-only-secret-with-more-than-32-bytes' };
+const upstream = createServer((req, res) => {
+  lastAuth = req.headers.authorization?.slice(7);
+  lastPath = req.url;
+  const id = credentials.get(lastAuth);
+  if (!id || id === 'id-a' && revoked) return res.writeHead(401).end();
+  const { pathname, searchParams } = new URL(req.url, origin);
+  const reply = (data) => res.end(JSON.stringify(data));
+  switch (pathname) {
+    case '/v1/magpie/me': return reply(profile);
+    case '/v1/magpie/limit': return reply(id === 'id-c' ? {} : { heldTo: ['accounts'] });
+    case '/v1/magpie/quotas': return reply({ data: [{
+      provider: 'codex', name: 'ChatGPT', plan: 'Business', balance: '$12.75', user: 'hidden@example.test', readError: 'private',
+      windows: [{ name: '7 天', remaining: 98, resetsAt: '2026-12-09T11:00:00Z' }],
+    }] });
+    case '/v1/magpie/usage/requests': {
+      requestsQueried++;
+      if (id === 'id-e') return reply({ total: 0, rows: [], callerKeys: [{ callerKeyId: 'id-a' }, { callerKeyId: 'id-b' }], series: [{ calls: 42 }] });
+      const offset = Number(searchParams.get('offset'));
+      const count = searchParams.get('failed') === '1' ? 1 : 25;
+      const rows = Array.from({ length: Math.max(0, Math.min(20, count - offset)) }, () => ({
+        callerKeyId: id === 'id-d' ? 'id-b' : id, status: 200, req: id === 'id-b' ? 'other-model' : 'own-model',
+        in: 10, out: 5, cache_read: 30, cache_write: 0, cache_unknown: false, ProviderAccount: 'upstream-identity',
+      }));
+      return reply({ offset, total: count, bucket: 'day', rows, cache_read: 300, cache_unknown: 9, input: 250,
+        series: [{ time: '2026-12-02T00:00:00Z', calls: 7, by: { callerKey: 'private' } }],
+        callerKeys: [{ callerKeyId: id }], accounts: ['private'] });
+    }
+    default: return res.writeHead(404).end();
+  }
+});
+let app;
+let base;
+let cookie;
+
+async function start(server) {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return `http://127.0.0.1:${server.address().port}`;
+}
+const call = (path, config = {}) => fetch(base + path, config);
+const headers = (value = cookie) => ({ Cookie: value });
+const login = (key, { remember = true, source = origin } = {}) => call('/api/session', {
+  method: 'POST', headers: { Origin: source, 'Content-Type': 'application/json' }, body: JSON.stringify({ key, remember }),
+});
+const cookieOf = (response) => response.headers.get('set-cookie').split(';')[0];
+before(async () => {
+  options.upstream = await start(upstream);
+  app = createApp(options);
+  base = await start(app);
+  cookie = cookieOf(await login('test-scoped'));
+});
+after(() => { app.close(); upstream.close(); });
+
+test('the public page loads while all data requires a session', async () => {
+  const page = await call('/me');
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /请求明细/);
+  assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+  for (const path of ['/api/me', '/api/requests', '/api/quotas']) assert.equal((await call(path)).status, 401);
+});
+
+test('cookie is encrypted, persistent, secure and can be restored across processes', async () => {
+  const res = await login('test-scoped');
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+  const setCookie = res.headers.get('set-cookie');
+  assert.match(setCookie, /^__Host-magpie_me=/);
+  assert.match(setCookie, /HttpOnly; SameSite=Lax; Secure; Max-Age=2592000/);
+  assert.doesNotMatch(setCookie, /test-scoped/);
+  assert.doesNotMatch(JSON.stringify(await res.json()), /test-scoped/);
+  const another = createApp(options);
+  try {
+    const newBase = await start(another);
+    const restored = await fetch(`${newBase}/api/me`, { headers: headers(cookieOf(res)) });
+    assert.equal(restored.status, 200);
+    assert.equal((await restored.json()).models[0].id, 'codex/gpt-test');
+  } finally {
+    another.close();
+  }
+  assert.doesNotMatch((await login('test-scoped', { remember: false })).headers.get('set-cookie'), /Max-Age/);
+  assert.equal((await call('/api/me', { headers: headers(`${cookie}x`) })).status, 401);
+});
+
+test('login and logout require a same-origin request, invalid keys cannot open sessions', async () => {
+  assert.equal((await login('test-scoped', { source: 'https://other.example.test' })).status, 403);
+  assert.equal((await login('bad-key')).status, 401);
+  assert.equal((await call('/api/logout', { method: 'POST', headers: { Origin: 'https://other.example.test', ...headers() } })).status, 403);
+  assert.match((await call('/api/logout', { method: 'POST', headers: { Origin: origin, ...headers() } })).headers.get('set-cookie'), /Max-Age=0/);
+});
+
+test('request pages use the current key, keep totals and timeline, ignore a supplied caller filter', async () => {
+  const res = await call('/api/requests?period=7d&offset=20&callerKey=id-b', { headers: headers() });
+  assert.equal(res.status, 200);
+  assert.equal(lastAuth, 'test-scoped');
+  assert.match(lastPath, /callerKey=__magpie_me_self__/);
+  const data = await res.json();
+  assert.equal(data.total, 25);
+  assert.equal(data.rows.length, 5);
+  assert.equal(data.rows[0].req, 'own-model');
+  assert.equal(data.cache_unknown, 9);
+  assert.deepEqual(data.series, [{ time: '2026-12-02T00:00:00Z', calls: 7 }]);
+  assert.doesNotMatch(JSON.stringify(data), /callerKey|other-model|upstream-identity|private/);
+  const other = cookieOf(await login('test-other'));
+  const failed = await call('/api/requests?failed=1', { headers: headers(other) });
+  assert.match(lastPath, /failed=1/);
+  assert.deepEqual((await failed.json()).rows.map((row) => row.req), ['other-model']);
+});
+
+test('unrestricted keys never query the global ledger and mixed responses fail closed', async () => {
+  const fullCookie = cookieOf(await login('test-unrestricted'));
+  const before = requestsQueried;
+  const unscoped = await call('/api/requests', { headers: headers(fullCookie) });
+  assert.equal(unscoped.status, 403);
+  assert.equal((await unscoped.json()).error, 'unscoped_requests');
+  assert.equal(requestsQueried, before);
+  const mixedCookie = cookieOf(await login('test-mixed'));
+  const mixed = await call('/api/requests', { headers: headers(mixedCookie) });
+  assert.equal(mixed.status, 502);
+  const emptyCookie = cookieOf(await login('test-empty'));
+  const empty = await call('/api/requests', { headers: headers(emptyCookie) });
+  assert.deepEqual(await empty.json(), { total: 0, offset: 0, rows: [], series: [] });
+});
+
+test('quotas only read cached data and omit private metadata; revoked keys clear cookies', async () => {
+  const res = await call('/api/quotas', { headers: headers() });
+  assert.equal(res.status, 200);
+  assert.equal(lastPath, '/v1/magpie/quotas?kept=1');
+  const data = await res.json();
+  assert.equal(data[0].balance, '$12.75');
+  assert.equal(data[0].windows[0].remaining, 98);
+  assert.doesNotMatch(JSON.stringify(data), /hidden@example|private/);
+  revoked = true;
+  const denied = await call('/api/me', { headers: headers() });
+  assert.equal(denied.status, 401);
+  assert.match(denied.headers.get('set-cookie'), /Max-Age=0/);
+});

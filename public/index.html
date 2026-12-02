@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#15162a">
+  <title>Magpie Me · 网关用量</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div id="gate" class="gate">
+    <div class="gate-art">
+      <div class="brand"><span class="mark" aria-hidden="true">M</span><span>Magpie <b>Me</b></span></div>
+      <div class="gate-head"><h1>你的网关，<br>一目了然。</h1><p>查看个人用量、账号额度和可用模型。</p></div>
+      <div class="orbit" aria-hidden="true"><i></i><i></i><i></i><b></b></div>
+    </div>
+    <main class="signin">
+      <form id="login" hidden>
+        <h2>连接 Magpie</h2>
+        <p class="muted">输入分配给你的网关密钥。</p>
+        <label for="key">网关 Key</label>
+        <div class="key-entry"><input id="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required placeholder="粘贴网关 Key"><button id="reveal" type="button" aria-pressed="false">显示</button></div>
+        <label class="remember"><input id="remember" type="checkbox" checked>在此浏览器记住 30 天</label>
+        <button type="submit" class="primary" id="connect">连接网关 <span aria-hidden="true">↗</span></button>
+        <p id="login-error" class="error" role="alert" hidden></p>
+      </form>
+      <p id="restoring" class="muted" role="status">正在连接网关…</p>
+    </main>
+  </div>
+  <div id="dashboard" class="shell" hidden>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="topbar-line">
+          <div class="brand"><span class="mark" aria-hidden="true">M</span><span>Magpie <b>Me</b></span></div>
+          <button id="logout" class="logout" type="button">退出</button>
+        </div>
+        <nav class="page-tabs" aria-label="主导航">
+          <a href="#overview" data-tab="overview">用量总览</a>
+          <a href="#requests" data-tab="requests">请求明细</a>
+          <a href="#quotas" data-tab="quotas">余额与额度</a>
+          <a href="#models" data-tab="models">模型列表</a>
+        </nav>
+      </div>
+    </header>
+    <main class="main" id="main">
+      <header class="page-header"><div><h1 id="heading">用量总览</h1><p id="subtitle" class="muted"></p></div><div class="account"><span class="account-icon" aria-hidden="true">K</span><div><strong id="account-name"></strong><small>网关密钥</small></div></div></header>
+      <p id="notice" class="notice" role="status" hidden></p>
+      <section id="overview" class="view" aria-labelledby="heading">
+        <div class="toolbar"><div class="segments" data-period-group aria-label="统计时间范围"></div><button type="button" class="button" id="refresh">刷新数据</button></div>
+        <div id="stats" class="stats"></div>
+        <div class="overview-grid">
+          <section class="panel trend"><div class="panel-heading"><div><h2>调用趋势</h2><p class="muted">按 Magpie 统计时段汇总</p></div><span class="legend"><i></i>请求数</span></div><div id="chart" class="chart"></div></section>
+          <section class="panel quota-preview"><div class="panel-heading"><div><h2>余额与额度</h2><p class="muted">最近一次读取</p></div><a class="text-link" href="#quotas">全部 <span aria-hidden="true">↗</span></a></div><div id="quota-preview"></div></section>
+        </div>
+        <section class="panel recent"><div class="panel-heading"><div><h2>最近请求</h2><p class="muted">此密钥的网关调用</p></div><a class="text-link" href="#requests">查看全部 <span aria-hidden="true">↗</span></a></div><div id="recent"></div></section>
+      </section>
+      <section id="requests" class="view" aria-labelledby="heading" hidden>
+        <div class="toolbar"><div class="segments" data-period-group aria-label="查询时间范围"></div><label class="check-filter"><input type="checkbox" id="failed">只看失败</label></div>
+        <section class="panel"><div class="panel-heading"><div><h2>请求记录</h2><p class="muted">缓存命中率按输入 Token 计算</p></div><button id="request-refresh" type="button" class="button">刷新</button></div><div id="request-table"></div><div class="pagination" id="pagination" hidden><span id="request-range" aria-live="polite"></span><div><button type="button" class="button" id="previous">上一页</button> <button type="button" class="button" id="next">下一页</button></div></div></section>
+      </section>
+      <section id="quotas" class="view" aria-labelledby="heading" hidden>
+        <section id="limits-section" hidden><h2 class="section-heading">密钥预算</h2><div id="limits" class="quota-grid"></div></section>
+        <div class="toolbar"><h2>账号余额与订阅额度</h2><button type="button" class="button" id="quota-refresh">重新读取</button></div>
+        <div id="quota-cards" class="quota-grid"></div>
+      </section>
+      <section id="models" class="view" aria-labelledby="heading" hidden>
+        <div class="toolbar model-tools"><label class="search"><span class="sr-only">搜索模型</span><input id="model-search" type="search" placeholder="搜索模型名称或 ID…"></label><label><span class="sr-only">按来源筛选</span><select id="model-provider"><option value="">全部来源</option></select></label></div>
+        <section class="panel"><div class="panel-heading"><div><h2>可用模型</h2><p id="model-count" class="muted"></p></div></div><div id="model-list" class="model-list"></div></section>
+      </section>
+    </main>
+  </div>
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>

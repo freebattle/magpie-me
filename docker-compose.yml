@@ -1,0 +1,25 @@
+services:
+  magpie-me:
+    image: ${MAGPIE_ME_IMAGE:-magpie-me-magpie-me:latest}
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3440:3440"
+    environment:
+      MAGPIE_UPSTREAM: ${MAGPIE_UPSTREAM:-http://magpie:3425}
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?Set the HTTPS origin of Magpie Me}
+      SESSION_SECRET: ${SESSION_SECRET:?Set a persistent random session secret}
+    read_only: true
+    mem_limit: 128m
+    networks:
+      - magpie-network
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+
+networks:
+  magpie-network:
+    name: ${MAGPIE_NETWORK:-magpie-network}
+    external: true

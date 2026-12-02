@@ -1,0 +1,6 @@
+*
+!server.mjs
+!LICENSE-icons
+!public/
+!public/**
+!Dockerfile
