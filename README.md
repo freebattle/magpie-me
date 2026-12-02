@@ -1,6 +1,6 @@
 # Magpie Me
 
-为共享 [Magpie](https://github.com/yetone/magpie) 网关的团队提供自助用量页面。成员用自己的网关密钥登录，即可查看用量趋势、请求明细、账号余额与订阅额度，以及可用模型。支持手机和桌面浏览器，需要 Node.js 22 或 Docker，无需安装 npm 依赖。
+为共享 [Magpie](https://github.com/yetone/magpie) 网关的团队提供自助用量页面。成员用自己的网关密钥登录，即可查看用量趋势、请求明细、账号余额与订阅额度，以及可用模型的上下文大小。用量总览和请求明细默认查看今天。支持手机和桌面浏览器，需要 Node.js 22 或 Docker，无需安装 npm 依赖。
 
 ## 截图
 

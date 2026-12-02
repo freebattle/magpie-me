@@ -25,11 +25,20 @@ const upstream = createServer((req, res) => {
   const reply = (data) => res.end(JSON.stringify(data));
   switch (pathname) {
     case '/v1/magpie/me': return reply(profile);
+    case '/v1/models': return reply({ data: [
+      { id: 'codex/gpt-test', context_window: 272000, max_context_window: 1000000, pricing: { prompt: 'private' } },
+      { id: 'group/unknown' },
+      { id: 'group/invalid', context_window: '100000' },
+    ] });
     case '/v1/magpie/limit': return reply(id === 'id-c' ? {} : { heldTo: ['accounts'] });
-    case '/v1/magpie/quotas': return reply({ data: [{
-      provider: 'codex', name: 'ChatGPT', plan: 'Business', balance: '$12.75', user: 'hidden@example.test', readError: 'private',
-      windows: [{ name: '7 天', remaining: 98, resetsAt: '2026-12-09T11:00:00Z' }],
-    }] });
+    case '/v1/magpie/quotas': return reply({ data: [
+      { provider: 'codex', name: 'ChatGPT', plan: 'Business', balance: '$12.75', user: 'hidden@example.test', readError: 'private',
+        windows: [{ name: '7 天', remaining: 98, resetsAt: '2026-12-09T11:00:00Z' }] },
+      { provider: 'ollama-cloud', name: 'Ollama Cloud', kind: 'plan', windows: [{ name: 'Weekly', remaining: 80 }], readAt: '2026-12-02T05:00:00Z' },
+      { provider: 'ollama-cloud', name: 'Ollama Cloud', kind: 'balance', balance: '$15.00', asOf: '2026-12-01T05:00:00Z', readError: 'private' },
+      { provider: 'ollama-cloud', name: 'Ollama Cloud', kind: 'plan', user: 'another-private-account', windows: [{ name: 'Weekly', remaining: 50 }] },
+      { provider: 'ollama-cloud', name: 'Ollama Cloud', kind: 'balance', from: 'private-peer', balance: '$2.00' },
+    ] });
     case '/v1/magpie/usage/requests': {
       requestsQueried++;
       if (id === 'id-e') return reply({ total: 0, rows: [], callerKeys: [{ callerKeyId: 'id-a' }, { callerKeyId: 'id-b' }], series: [{ calls: 42 }] });
@@ -74,7 +83,7 @@ test('the public page loads while all data requires a session', async () => {
   assert.equal(page.status, 200);
   assert.match(await page.text(), /请求明细/);
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/);
-  for (const path of ['/api/me', '/api/requests', '/api/quotas']) assert.equal((await call(path)).status, 401);
+  for (const path of ['/api/me', '/api/model-contexts', '/api/requests', '/api/quotas']) assert.equal((await call(path)).status, 401);
 });
 
 test('cookie is encrypted, persistent, secure and can be restored across processes', async () => {
@@ -106,10 +115,20 @@ test('login and logout require a same-origin request, invalid keys cannot open s
   assert.match((await call('/api/logout', { method: 'POST', headers: { Origin: origin, ...headers() } })).headers.get('set-cookie'), /Max-Age=0/);
 });
 
+test('model contexts are fetched with the current key and expose only known window sizes', async () => {
+  const other = cookieOf(await login('test-other'));
+  const res = await call('/api/model-contexts', { headers: headers(other) });
+  assert.equal(res.status, 200);
+  assert.equal(lastAuth, 'test-other');
+  assert.equal(lastPath, '/v1/models');
+  assert.deepEqual(await res.json(), [{ id: 'codex/gpt-test', contextWindow: 272000 }]);
+});
+
 test('request pages use the current key, keep totals and timeline, ignore a supplied caller filter', async () => {
   const res = await call('/api/requests?period=7d&offset=20&callerKey=id-b', { headers: headers() });
   assert.equal(res.status, 200);
   assert.equal(lastAuth, 'test-scoped');
+  assert.match(lastPath, /period=7d/);
   assert.match(lastPath, /callerKey=__magpie_me_self__/);
   const data = await res.json();
   assert.equal(data.total, 25);
@@ -120,6 +139,7 @@ test('request pages use the current key, keep totals and timeline, ignore a supp
   assert.doesNotMatch(JSON.stringify(data), /callerKey|other-model|upstream-identity|private/);
   const other = cookieOf(await login('test-other'));
   const failed = await call('/api/requests?failed=1', { headers: headers(other) });
+  assert.match(lastPath, /period=today/);
   assert.match(lastPath, /failed=1/);
   assert.deepEqual((await failed.json()).rows.map((row) => row.req), ['other-model']);
 });
@@ -146,6 +166,14 @@ test('quotas only read cached data and omit private metadata; revoked keys clear
   const data = await res.json();
   assert.equal(data[0].balance, '$12.75');
   assert.equal(data[0].windows[0].remaining, 98);
+  const [combined, anotherAccount, anotherGateway] = data.filter((card) => card.provider === 'ollama-cloud');
+  assert.equal(data.length, 4);
+  assert.equal(combined.balance, '$15.00');
+  assert.deepEqual(combined.windows, [{ name: 'Weekly', remaining: 80 }]);
+  assert.equal(combined.readAt, '2026-12-01T05:00:00Z');
+  assert.equal(combined.stale, true);
+  assert.equal(anotherAccount.windows[0].remaining, 50);
+  assert.equal(anotherGateway.balance, '$2.00');
   assert.doesNotMatch(JSON.stringify(data), /hidden@example|private/);
   revoked = true;
   const denied = await call('/api/me', { headers: headers() });

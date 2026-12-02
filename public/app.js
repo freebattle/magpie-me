@@ -25,10 +25,12 @@ const messages = {
   invalid_gateway_response: 'Magpie 返回的数据暂时无法读取。',
   unscoped_requests: '请求明细需要为这把 Key 设置预算、模型或账号范围。',
 };
-const state = { profile: null, tab: 'overview', period: '7d', ledger: null, quotas: null, offset: 0 };
+const state = { profile: null, tab: 'overview', selectedPeriods: {}, ledger: null, quotas: null, modelContexts: null, offset: 0 };
+const activePeriod = () => state.selectedPeriods[state.tab] ?? 'today';
 const pageSize = 20;
 let requestTask;
 let quotaTask;
+let modelTask;
 let toastTimer;
 const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
 const number = new Intl.NumberFormat('zh-CN');
@@ -110,9 +112,11 @@ async function api(path, options = {}) {
 function gate(message = '') {
   requestTask?.abort();
   quotaTask?.abort();
-  Object.assign(state, { profile: null, ledger: null, quotas: null, offset: 0 });
+  modelTask?.abort();
+  Object.assign(state, { profile: null, ledger: null, quotas: null, modelContexts: null, selectedPeriods: {}, offset: 0 });
   $('model-search').value = '';
   $('model-provider').value = '';
+  $('model-context-status').textContent = '';
   $('failed').checked = false;
   for (const id of ['account-name', 'stats', 'chart', 'quota-preview', 'recent', 'request-table', 'request-range', 'limits', 'quota-cards', 'model-list', 'model-count']) $(id).replaceChildren();
   $('account-name').removeAttribute('title');
@@ -176,7 +180,7 @@ $('logout').addEventListener('click', async () => {
 });
 
 function renderStats() {
-  const totals = state.profile.usage[state.period] || {};
+  const totals = state.profile.usage[activePeriod()] || {};
   const ledger = state.ledger?.data;
   const rate = ledger ? hit(ledger) : null;
   const input = n(totals.input) + n(totals.cache_read) + n(totals.cache_write);
@@ -296,7 +300,7 @@ async function loadLedger() {
   requestTask?.abort();
   const task = new AbortController();
   requestTask = task;
-  const query = new URLSearchParams({ period: state.period, offset: state.tab === 'requests' ? state.offset : 0 });
+  const query = new URLSearchParams({ period: activePeriod(), offset: state.tab === 'requests' ? state.offset : 0 });
   if (state.tab === 'requests' && $('failed').checked) query.set('failed', '1');
   state.ledger = null;
   renderLedger();
@@ -440,10 +444,34 @@ function renderModels() {
       try { await navigator.clipboard.writeText(model.id); notify('已复制模型 ID'); }
       catch { notify('无法访问剪贴板，请手动复制 ID'); }
     });
-    return container('div', 'model-row', container('div', 'identity', iconFor(provider, model.id), label), node('span', 'badge', nameOf(provider)), copy);
+    const tokens = state.modelContexts?.get(model.id);
+    const context = tokens ? `上下文 ${number.format(tokens)} Token` : '上下文 —';
+    return container('div', 'model-row', container('div', 'identity', iconFor(provider, model.id), label),
+      container('div', 'model-meta', node('span', 'badge', nameOf(provider)), node('span', 'model-context', context)), copy);
   }));
 }
+async function loadModelContexts() {
+  modelTask?.abort();
+  const task = new AbortController();
+  modelTask = task;
+  $('model-context-status').textContent = '';
+  try {
+    const contexts = await api('model-contexts', { signal: task.signal });
+    if (task.signal.aborted) return;
+    state.modelContexts = new Map(contexts.map(({ id, contextWindow }) => [id, contextWindow]));
+  } catch (error) {
+    if (task.signal.aborted) return;
+    if (error.status === 401) return gate(error.message);
+    $('model-context-status').textContent = '暂时无法读取上下文大小。';
+  }
+  renderModels();
+}
 
+function renderPeriod() {
+  for (const choice of $(state.tab).querySelectorAll('[data-period]')) {
+    choice.setAttribute('aria-pressed', choice.dataset.period === activePeriod());
+  }
+}
 function navigate() {
   if (!state.profile) return;
   requestTask?.abort();
@@ -460,9 +488,15 @@ function navigate() {
   $('subtitle').textContent = subtitle;
   document.title = `Magpie Me · ${title}`;
   showNotice();
-  if (state.tab === 'overview' || state.tab === 'requests') loadLedger();
+  if (state.tab === 'overview' || state.tab === 'requests') {
+    renderPeriod();
+    loadLedger();
+  }
   if ((state.tab === 'overview' || state.tab === 'quotas') && !state.quotas) loadQuotas();
-  if (state.tab === 'models') renderModels();
+  if (state.tab === 'models') {
+    renderModels();
+    if (state.profile.models.length && !state.modelContexts) loadModelContexts();
+  }
 }
 window.addEventListener('hashchange', () => { navigate(); window.scrollTo(0, 0); });
 for (const target of all('[data-period-group]')) {
@@ -470,12 +504,12 @@ for (const target of all('[data-period-group]')) {
     const button = node('button', '', label);
     button.type = 'button';
     button.dataset.period = period;
-    button.setAttribute('aria-pressed', period === state.period);
+    button.setAttribute('aria-pressed', period === 'today');
     button.addEventListener('click', () => {
-      if (state.period === period) return;
-      state.period = period;
-      state.offset = 0;
-      for (const choice of all('[data-period]')) choice.setAttribute('aria-pressed', choice.dataset.period === period);
+      if (activePeriod() === period) return;
+      state.selectedPeriods[state.tab] = period;
+      if (state.tab === 'requests') state.offset = 0;
+      renderPeriod();
       loadLedger();
     });
     target.append(button);
@@ -496,8 +530,15 @@ $('refresh').addEventListener('click', async () => {
     const profile = await api('me');
     if (!state.profile) return;
     state.profile = profile;
+    modelTask?.abort();
+    state.modelContexts = null;
     renderLimits();
     renderModelProviders();
+    if (state.tab === 'models') {
+      renderModels();
+      if (state.profile.models.length) await loadModelContexts();
+      return;
+    }
     await Promise.all([loadLedger(), loadQuotas()]);
   } catch (error) {
     if (error.status === 401) gate(error.message);

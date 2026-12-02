@@ -29,13 +29,45 @@ const fields = (from, keys) => Object.fromEntries(keys.filter((key) => Object.ha
 const list = (value) => Array.isArray(value) ? value : [];
 
 function quotasView(data) {
-  return list(data?.data).map((card) => ({
-    ...fields(card, ['provider', 'name', 'kind', 'plan', 'balance', 'asOf', 'readAt', 'readDeferred']),
-    stale: Boolean(card.readError || card.error),
-    windows: list(card.windows).map((win) => fields(win, [
-      'name', 'remaining', 'used', 'resetsAt', 'display', 'unlimited', 'text', 'amount', 'limit', 'unit', 'balance',
-    ])),
-  }));
+  const accounts = new Map();
+  const cards = data.data.map((card) => {
+    const view = {
+      ...fields(card, ['provider', 'name', 'kind', 'plan', 'balance', 'asOf', 'readAt', 'readDeferred']),
+      stale: Boolean(card.readError || card.error),
+      windows: list(card.windows).map((win) => fields(win, [
+        'name', 'remaining', 'used', 'resetsAt', 'display', 'unlimited', 'text', 'amount', 'limit', 'unit', 'balance',
+      ])),
+    };
+    if (card.provider === 'ollama-cloud' && (card.kind === 'plan' || card.kind === 'balance')) {
+      const identity = JSON.stringify([card.from || '', card.user || '']);
+      if (!accounts.has(identity)) accounts.set(identity, { plan: [], balance: [] });
+      accounts.get(identity)[card.kind].push(view);
+    }
+    return view;
+  });
+  const merged = new Set();
+  for (const { plan, balance } of accounts.values()) {
+    // The unnamed primary key can also have a plan and a prepaid balance.
+    if (plan.length !== 1 || balance.length !== 1) continue;
+    const [subscription] = plan;
+    const [wallet] = balance;
+    if (subscription.balance || wallet.windows.length) continue;
+    if (wallet.balance) subscription.balance = wallet.balance;
+    subscription.stale ||= wallet.stale;
+    const reads = [subscription.readAt || subscription.asOf, wallet.readAt || wallet.asOf].filter(Boolean);
+    if (reads.length) subscription.readAt = reads.reduce((older, read) => Date.parse(read) < Date.parse(older) ? read : older);
+    merged.add(wallet);
+  }
+  return cards.filter((card) => !merged.has(card));
+}
+
+function modelContextsView(data) {
+  if (!Array.isArray(data?.data)) throw new HTTPError(502, 'invalid_gateway_response');
+  return data.data.flatMap((model) => (
+    typeof model?.id === 'string' && Number.isSafeInteger(model.context_window) && model.context_window > 0
+      ? [{ id: model.id, contextWindow: model.context_window }]
+      : []
+  ));
 }
 
 function ledgerView(data) {
@@ -148,7 +180,7 @@ export function createApp({ upstream, publicOrigin, secret }) {
     if (!list(permissions?.heldTo).some((scope) => ['budget', 'models', 'accounts'].includes(scope))) {
       throw new HTTPError(403, 'unscoped_requests');
     }
-    const period = params.get('period') ?? '7d';
+    const period = params.get('period') ?? 'today';
     const offset = params.get('offset') ?? '0';
     if (!['today', '7d', '30d'].includes(period) || !/^\d{1,7}$/.test(offset)) throw new HTTPError(400, 'invalid_filters');
     // Held keys override this impossible key ID. If restrictions are lifted between calls, the query still matches no rows.
@@ -207,10 +239,11 @@ export function createApp({ upstream, publicOrigin, secret }) {
         json(res, 200, profile);
         return;
       }
-      if (req.method !== 'GET' || !['/api/me', '/api/quotas', '/api/requests'].includes(path)) throw new HTTPError(404, 'not_found');
+      if (req.method !== 'GET' || !['/api/me', '/api/model-contexts', '/api/quotas', '/api/requests'].includes(path)) throw new HTTPError(404, 'not_found');
       const key = open(req);
       if (!key) throw new HTTPError(401, 'invalid_key');
       if (path === '/api/me') json(res, 200, await me(req, key));
+      if (path === '/api/model-contexts') json(res, 200, modelContextsView(await get(req, key, '/v1/models')));
       if (path === '/api/quotas') {
         const data = await get(req, key, '/v1/magpie/quotas?kept=1');
         if (!Array.isArray(data?.data)) throw new HTTPError(502, 'invalid_gateway_response');
