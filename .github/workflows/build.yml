@@ -30,7 +30,7 @@ jobs:
 
   image:
     name: Publish ARM64 image
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.repository == 'freebattle/magpie-me' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: test
     runs-on: ubuntu-24.04-arm
     permissions:
@@ -52,8 +52,8 @@ jobs:
           platforms: linux/arm64
           push: true
           tags: |
-            ghcr.io/freebattle/magpie-me:latest
-            ghcr.io/freebattle/magpie-me:sha-${{ github.sha }}
+            ghcr.io/freebattle/magpie-me-release:latest
+            ghcr.io/freebattle/magpie-me-release:sha-${{ github.sha }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}

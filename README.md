@@ -58,7 +58,7 @@ docker network create magpie-network
 docker network connect magpie-network magpie
 
 umask 077
-printf 'PUBLIC_ORIGIN=https://me.example.com\nSESSION_SECRET=%s\n' "$(openssl rand -hex 32)" > .env
+test -e .env || printf 'PUBLIC_ORIGIN=https://me.example.com\nSESSION_SECRET=%s\n' "$(openssl rand -hex 32)" > .env
 docker compose up -d --build --wait
 ```
 
@@ -66,7 +66,7 @@ docker compose up -d --build --wait
 
 ### GitHub Actions 镜像
 
-Pull Request 会跑测试。提交到 `main` 会在测试通过后发布 `linux/arm64` 镜像，提供 `latest` 和 `sha-<完整提交 SHA>` 标签。有镜像读取权限的环境可在 `.env` 中设置 `MAGPIE_ME_IMAGE=ghcr.io/freebattle/magpie-me:latest` 后执行：
+Pull Request 会跑测试。提交到 `main` 会在测试通过后发布 `linux/arm64` 镜像，提供 `latest` 和 `sha-<完整提交 SHA>` 标签。有镜像读取权限的环境可在 `.env` 中设置 `MAGPIE_ME_IMAGE=ghcr.io/freebattle/magpie-me-release:latest` 后执行：
 
 ```sh
 docker compose pull magpie-me
