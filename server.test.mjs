@@ -33,11 +33,14 @@ const upstream = createServer((req, res) => {
     case '/v1/magpie/limit': return reply(id === 'id-c' ? {} : { heldTo: ['accounts'] });
     case '/v1/magpie/quotas': return reply({ data: [
       { provider: 'codex', name: 'ChatGPT', plan: 'Business', balance: '$12.75', user: 'hidden@example.test', readError: 'private',
-        windows: [{ name: '7 天', remaining: 98, resetsAt: '2026-12-09T11:00:00Z' }] },
-      { provider: 'ollama-cloud', name: 'Ollama Cloud', kind: 'plan', windows: [{ name: 'Weekly', remaining: 80 }], readAt: '2026-12-02T05:00:00Z' },
+        windows: [{ name: '7 天', remaining: 98, resetsAt: '2026-12-09T11:00:00Z' }, { name: 'Credits', balance: 7, unit: 'USD' }] },
+      { provider: 'ollama-cloud', name: 'Ollama Cloud', kind: 'plan', balance: '$99.00', readAt: '2026-12-02T05:00:00Z',
+        windows: [{ name: 'Session', remaining: 90 }, { name: 'Weekly', remaining: 80 }, { name: 'Credits', balance: 15, unit: 'USD' }] },
       { provider: 'ollama-cloud', name: 'Ollama Cloud', kind: 'balance', balance: '$15.00', asOf: '2026-12-01T05:00:00Z', readError: 'private' },
       { provider: 'ollama-cloud', name: 'Ollama Cloud', kind: 'plan', user: 'another-private-account', windows: [{ name: 'Weekly', remaining: 50 }] },
-      { provider: 'ollama-cloud', name: 'Ollama Cloud', kind: 'balance', from: 'private-peer', balance: '$2.00' },
+      { provider: 'ollama-cloud', name: 'Ollama Cloud', kind: 'balance', from: 'private-peer', balance: '$2.00', windows: [{ name: 'Credits', balance: 2 }] },
+      { provider: 'ollama', name: 'Ollama', kind: 'subscription', balance: '$3.00', windows: [{ name: 'Weekly', remaining: 60 }] },
+      { provider: 'ollama', name: 'Ollama', kind: 'balance', balance: '$4.00' },
     ] });
     case '/v1/magpie/usage/requests': {
       requestsQueried++;
@@ -166,15 +169,18 @@ test('quotas only read cached data and omit private metadata; revoked keys clear
   const data = await res.json();
   assert.equal(data[0].balance, '$12.75');
   assert.equal(data[0].windows[0].remaining, 98);
-  const [combined, anotherAccount, anotherGateway] = data.filter((card) => card.provider === 'ollama-cloud');
+  assert.deepEqual(data[0].windows[1], { name: 'Credits', balance: 7, unit: 'USD' });
+  const [subscription, anotherAccount] = data.filter((card) => card.provider === 'ollama-cloud');
+  const [ollama] = data.filter((card) => card.provider === 'ollama');
   assert.equal(data.length, 4);
-  assert.equal(combined.balance, '$15.00');
-  assert.deepEqual(combined.windows, [{ name: 'Weekly', remaining: 80 }]);
-  assert.equal(combined.readAt, '2026-12-01T05:00:00Z');
-  assert.equal(combined.stale, true);
+  assert.equal(Object.hasOwn(subscription, 'balance'), false);
+  assert.deepEqual(subscription.windows, [{ name: 'Session', remaining: 90 }, { name: 'Weekly', remaining: 80 }]);
+  assert.equal(subscription.readAt, '2026-12-02T05:00:00Z');
+  assert.equal(subscription.stale, false);
   assert.equal(anotherAccount.windows[0].remaining, 50);
-  assert.equal(anotherGateway.balance, '$2.00');
-  assert.doesNotMatch(JSON.stringify(data), /hidden@example|private/);
+  assert.equal(Object.hasOwn(ollama, 'balance'), false);
+  assert.deepEqual(ollama.windows, [{ name: 'Weekly', remaining: 60 }]);
+  assert.doesNotMatch(JSON.stringify(data), /hidden@example|private|\$99\.00|\$15\.00|\$2\.00|\$3\.00|\$4\.00/);
   revoked = true;
   const denied = await call('/api/me', { headers: headers() });
   assert.equal(denied.status, 401);

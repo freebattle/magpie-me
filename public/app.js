@@ -367,7 +367,7 @@ function quotaContents(view, preview) {
     const section = container('article', 'panel quota-card', identity);
     if (card.balance) section.append(container('div', 'balance', node('span', 'muted', '余额'), node('strong', '', card.balance)));
     for (const win of card.windows) section.append(windowView(win));
-    if (!card.balance && !card.windows.length) section.append(node('p', 'muted', '暂无余额或窗口数据。'));
+    if (!card.balance && !card.windows.length) section.append(node('p', 'muted', '暂无额度数据。'));
     const asOf = card.readAt || card.asOf;
     if (asOf || card.stale) section.append(node('small', `quota-time${card.stale ? ' stale' : ''}`, [asOf ? `读取于 ${stamp(asOf)}` : '', card.stale ? '上次更新未成功' : ''].filter(Boolean).join(' · ')));
     return section;

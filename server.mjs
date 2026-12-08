@@ -29,36 +29,17 @@ const fields = (from, keys) => Object.fromEntries(keys.filter((key) => Object.ha
 const list = (value) => Array.isArray(value) ? value : [];
 
 function quotasView(data) {
-  const accounts = new Map();
-  const cards = data.data.map((card) => {
-    const view = {
-      ...fields(card, ['provider', 'name', 'kind', 'plan', 'balance', 'asOf', 'readAt', 'readDeferred']),
+  return data.data.flatMap((card) => {
+    const ollama = card.provider === 'ollama-cloud' || card.provider === 'ollama';
+    if (ollama && card.kind === 'balance') return [];
+    return [{
+      ...fields(card, ['provider', 'name', 'kind', 'plan', ...(ollama ? [] : ['balance']), 'asOf', 'readAt', 'readDeferred']),
       stale: Boolean(card.readError || card.error),
-      windows: list(card.windows).map((win) => fields(win, [
+      windows: list(card.windows).filter((win) => !ollama || !Object.hasOwn(win, 'balance')).map((win) => fields(win, [
         'name', 'remaining', 'used', 'resetsAt', 'display', 'unlimited', 'text', 'amount', 'limit', 'unit', 'balance',
       ])),
-    };
-    if (card.provider === 'ollama-cloud' && (card.kind === 'plan' || card.kind === 'balance')) {
-      const identity = JSON.stringify([card.from || '', card.user || '']);
-      if (!accounts.has(identity)) accounts.set(identity, { plan: [], balance: [] });
-      accounts.get(identity)[card.kind].push(view);
-    }
-    return view;
+    }];
   });
-  const merged = new Set();
-  for (const { plan, balance } of accounts.values()) {
-    // The unnamed primary key can also have a plan and a prepaid balance.
-    if (plan.length !== 1 || balance.length !== 1) continue;
-    const [subscription] = plan;
-    const [wallet] = balance;
-    if (subscription.balance || wallet.windows.length) continue;
-    if (wallet.balance) subscription.balance = wallet.balance;
-    subscription.stale ||= wallet.stale;
-    const reads = [subscription.readAt || subscription.asOf, wallet.readAt || wallet.asOf].filter(Boolean);
-    if (reads.length) subscription.readAt = reads.reduce((older, read) => Date.parse(read) < Date.parse(older) ? read : older);
-    merged.add(wallet);
-  }
-  return cards.filter((card) => !merged.has(card));
 }
 
 function modelContextsView(data) {
