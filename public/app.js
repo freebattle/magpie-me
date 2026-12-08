@@ -1,3 +1,5 @@
+import { advanceScan, cacheAnomaly, cacheHit, inputTokens } from './cache.mjs';
+
 const $ = (id) => document.getElementById(id);
 const all = (selector) => [...document.querySelectorAll(selector)];
 const periods = { today: '今天', '7d': '最近 7 天', '30d': '最近 30 天' };
@@ -25,7 +27,7 @@ const messages = {
   invalid_gateway_response: 'Magpie 返回的数据暂时无法读取。',
   unscoped_requests: '请求明细需要为这把 Key 设置预算、模型或账号范围。',
 };
-const state = { profile: null, tab: 'overview', selectedPeriods: {}, ledger: null, quotas: null, modelContexts: null, offset: 0 };
+const state = { profile: null, tab: 'overview', selectedPeriods: {}, ledger: null, anomalyScan: null, quotas: null, modelContexts: null, offset: 0 };
 const activePeriod = () => state.selectedPeriods[state.tab] ?? 'today';
 const pageSize = 20;
 let requestTask;
@@ -63,11 +65,6 @@ function stamp(value, fmt = dateTime) {
 const n = (value) => Number.isFinite(value) ? Math.max(0, value) : 0;
 const pct = (value) => `${Number(value.toFixed(2))}%`;
 const seconds = (value) => n(value) > 0 ? `${Number((value / 1000).toFixed(2))} 秒` : '—';
-function hit(value, input = value.input) {
-  const fromCache = n(value.cache_read);
-  const reportedInput = n(input) + fromCache + n(value.cache_write) - n(value.cache_unknown);
-  return value.cache_unknown === true || reportedInput <= 0 ? null : Math.min(100, fromCache / reportedInput * 100);
-}
 function providerOf(id) {
   return (id || '').includes('/') ? id.split('/')[0] : '';
 }
@@ -113,11 +110,12 @@ function gate(message = '') {
   requestTask?.abort();
   quotaTask?.abort();
   modelTask?.abort();
-  Object.assign(state, { profile: null, ledger: null, quotas: null, modelContexts: null, selectedPeriods: {}, offset: 0 });
+  Object.assign(state, { profile: null, ledger: null, anomalyScan: null, quotas: null, modelContexts: null, selectedPeriods: {}, offset: 0 });
   $('model-search').value = '';
   $('model-provider').value = '';
   $('model-context-status').textContent = '';
   $('failed').checked = false;
+  $('cache-anomaly').checked = false;
   for (const id of ['account-name', 'stats', 'chart', 'quota-preview', 'recent', 'request-table', 'request-range', 'limits', 'quota-cards', 'model-list', 'model-count']) $(id).replaceChildren();
   $('account-name').removeAttribute('title');
   $('dashboard').hidden = true;
@@ -182,7 +180,7 @@ $('logout').addEventListener('click', async () => {
 function renderStats() {
   const totals = state.profile.usage[activePeriod()] || {};
   const ledger = state.ledger?.data;
-  const rate = ledger ? hit(ledger) : null;
+  const rate = ledger ? cacheHit(ledger) : null;
   const input = n(totals.input) + n(totals.cache_read) + n(totals.cache_write);
   const cards = [
     ['请求数', number.format(n(totals.calls)), `${number.format(n(totals.errors))} 次失败`],
@@ -241,14 +239,16 @@ function tableFor(rows, compactView = false) {
   });
   const body = node('tbody');
   for (const row of rows) {
-    const tr = node('tr');
+    const anomalous = cacheAnomaly(row);
+    const tr = node('tr', anomalous ? 'cache-anomaly' : '');
+    if (anomalous) tr.title = '缓存异常：输入超过 100k，缓存命中率低于 40%';
     const td = (text, klass = '') => {
       const elem = node('td', klass, typeof text === 'string' ? text : undefined);
       if (text instanceof Node) elem.append(text);
       tr.append(elem);
       return elem;
     };
-    const input = n(row.in) + n(row.cache_read) + n(row.cache_write);
+    const input = inputTokens(row);
     const model = row.req || row.model || row.served || '—';
     const actual = row.served || row.model;
     const modelLabel = container('div', '', node('code', '', model));
@@ -263,8 +263,11 @@ function tableFor(rows, compactView = false) {
       td(compact.format(input), 'num').title = `${number.format(input)} 输入 · ${number.format(n(row.cache_read))} 缓存读取 · ${number.format(n(row.cache_write))} 缓存写入`;
       td(compact.format(n(row.out)), 'num').title = number.format(n(row.out));
     }
-    const rate = hit(row, row.in);
-    td(rate === null ? '—' : pct(rate), rate === null ? 'num' : 'num hit').title = row.cache_unknown ? '供应商未报告缓存' : hitNote;
+    const rate = cacheHit(row, row.in);
+    const hitText = rate === null ? '—' : anomalous && Number(rate.toFixed(2)) >= 40 ? '<40%' : pct(rate);
+    const hitCell = td(hitText, rate === null ? 'num' : 'num hit');
+    hitCell.title = row.cache_unknown ? '供应商未报告缓存' : hitNote;
+    if (anomalous) hitCell.append(node('span', 'anomaly-label', '缓存异常'));
     td(row.priced ? price.format(n(row.cost)) : '—', 'num');
     if (!compactView) td(seconds(row.ttft_ms), 'num');
     td(seconds(row.ms), 'num');
@@ -278,6 +281,15 @@ function tableFor(rows, compactView = false) {
   region.setAttribute('aria-label', compactView ? '最近请求' : '请求明细');
   return region;
 }
+function renderPagination(data, incomplete = false) {
+  $('pagination').hidden = !data || (!data.total && !data.offset);
+  if (!data || $('pagination').hidden) return;
+  const range = data.rows.length ? `${number.format(data.offset + 1)}–${number.format(data.offset + data.rows.length)}` : `等待第 ${data.offset / pageSize + 1} 页`;
+  $('request-range').textContent = `${range} / ${incomplete ? '已找到 ' : ''}${number.format(data.total)} 条`;
+  $('previous').disabled = data.offset <= 0;
+  $('next').disabled = data.offset + pageSize >= data.total;
+  if (document.activeElement !== $('page-number')) $('page-number').value = String(Math.floor(data.offset / pageSize) + 1);
+}
 function renderLedger() {
   const view = state.ledger;
   if (state.tab === 'overview') {
@@ -287,24 +299,59 @@ function renderLedger() {
     return;
   }
   if (state.tab !== 'requests') return;
+  const scan = $('cache-anomaly').checked ? state.anomalyScan : null;
+  $('cache-scan-status').hidden = !scan;
+  if (scan) {
+    $('cache-scan-status').textContent = scan.error ? `筛查中断：${scan.error}，请刷新重试。` : scan.total === null ? '正在筛查请求…' :
+      `${scan.complete ? '已筛查' : '正在筛查'} ${number.format(scan.scanned)} / ${number.format(scan.total)} 条请求${scan.complete ? '' : '…'}`;
+    if (scan.error) {
+      $('request-table').replaceChildren(empty('缓存异常筛查未完成，请刷新重试。', true));
+      renderPagination(null);
+      return;
+    }
+    const rows = scan.rows.slice(state.offset, state.offset + pageSize);
+    const message = scan.complete ? '这个时间范围内没有缓存命中异常。' : '正在筛查缓存异常…';
+    $('request-table').replaceChildren(rows.length ? tableFor(rows) : empty(message));
+    renderPagination({ offset: state.offset, total: scan.rows.length, rows }, !scan.complete);
+    return;
+  }
   $('request-table').replaceChildren(view?.data ? tableFor(view.data.rows) : empty(view?.error || '正在读取请求明细…'));
-  const data = view?.data;
-  $('pagination').hidden = !data || data.total === 0;
-  if (data?.total) {
-    $('request-range').textContent = `${number.format(data.offset + 1)}–${number.format(data.offset + data.rows.length)} / ${number.format(data.total)} 条`;
-    $('previous').disabled = data.offset <= 0;
-    $('next').disabled = data.offset + pageSize >= data.total;
+  renderPagination(view?.data);
+}
+async function scanAnomalies(task, period, failed) {
+  const scan = { rows: [], scanned: 0, total: null, complete: false, error: '', offset: 0, previousTotal: null, boundary: null };
+  state.anomalyScan = scan;
+  renderLedger();
+  while (!task.signal.aborted) {
+    const offset = scan.boundary === null ? scan.offset : scan.offset - 1;
+    const query = new URLSearchParams({ period, offset, cache_scan: '1' });
+    if (failed) query.set('failed', '1');
+    const data = await api(`requests?${query}`, { signal: task.signal });
+    if (task.signal.aborted) return;
+    advanceScan(scan, data);
+    if (scan.complete && state.offset >= scan.rows.length) state.offset = Math.max(0, Math.floor((scan.rows.length - 1) / pageSize) * pageSize);
+    renderLedger();
+    if (scan.complete) return;
+    await new Promise((resolve) => setTimeout(resolve, 200));
   }
 }
 async function loadLedger() {
   requestTask?.abort();
   const task = new AbortController();
   requestTask = task;
-  const query = new URLSearchParams({ period: activePeriod(), offset: state.tab === 'requests' ? state.offset : 0 });
-  if (state.tab === 'requests' && $('failed').checked) query.set('failed', '1');
+  const period = activePeriod();
+  const anomalous = state.tab === 'requests' && $('cache-anomaly').checked;
+  const failed = state.tab === 'requests' && $('failed').checked;
+  const query = new URLSearchParams({ period, offset: state.tab === 'requests' ? state.offset : 0 });
+  if (failed) query.set('failed', '1');
   state.ledger = null;
+  state.anomalyScan = null;
   renderLedger();
   try {
+    if (anomalous) {
+      await scanAnomalies(task, period, failed);
+      return;
+    }
     const data = await api(`requests?${query}`, { signal: task.signal });
     if (task.signal.aborted) return;
     if (state.tab === 'requests' && state.offset && state.offset >= data.total) {
@@ -315,7 +362,8 @@ async function loadLedger() {
   } catch (error) {
     if (task.signal.aborted) return;
     if (error.status === 401) return gate(error.message);
-    state.ledger = { error: error.message };
+    if (anomalous && state.anomalyScan) state.anomalyScan.error = messages[error.message] || error.message;
+    else state.ledger = { error: error.message };
   }
   if (state.profile) renderLedger();
 }
@@ -515,9 +563,36 @@ for (const target of all('[data-period-group]')) {
     target.append(button);
   }
 }
-$('failed').addEventListener('change', () => { state.offset = 0; loadLedger(); });
-$('previous').addEventListener('click', () => { state.offset = Math.max(0, state.offset - pageSize); loadLedger(); });
-$('next').addEventListener('click', () => { state.offset += pageSize; loadLedger(); });
+$('anomaly-link').addEventListener('click', () => {
+  state.selectedPeriods.requests = activePeriod();
+  state.offset = 0;
+  $('failed').checked = false;
+  $('cache-anomaly').checked = true;
+});
+for (const id of ['failed', 'cache-anomaly']) $(id).addEventListener('change', () => { state.offset = 0; loadLedger(); });
+function goToOffset(offset) {
+  state.offset = offset;
+  if ($('cache-anomaly').checked) renderLedger();
+  else loadLedger();
+}
+$('previous').addEventListener('click', () => goToOffset(Math.max(0, state.offset - pageSize)));
+$('next').addEventListener('click', () => goToOffset(state.offset + pageSize));
+$('page-jump').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const input = $('page-number');
+  const page = Number(input.value);
+  if (!Number.isSafeInteger(page) || page < 1 || page > 500_000) {
+    input.setCustomValidity('请输入 1 至 500000 的整数页码。');
+    input.reportValidity();
+    input.setCustomValidity('');
+    return;
+  }
+  const scan = $('cache-anomaly').checked ? state.anomalyScan : null;
+  const total = scan ? (scan.complete ? scan.rows.length : null) : state.ledger?.data?.total;
+  const lastPage = total === null || total === undefined ? page : Math.max(1, Math.ceil(total / pageSize));
+  input.value = String(Math.min(page, lastPage));
+  goToOffset((Number(input.value) - 1) * pageSize);
+});
 $('request-refresh').addEventListener('click', loadLedger);
 $('quota-refresh').addEventListener('click', async () => {
   $('quota-refresh').disabled = true;

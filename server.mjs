@@ -8,11 +8,11 @@ const sessionAge = 30 * 24 * 60 * 60;
 const pageSize = 20;
 const media = {
   '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8', '.png': 'image/png',
+  '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.png': 'image/png',
 };
 const publicDir = new URL('./public/', import.meta.url);
 const assets = new Map();
-for (const [path, file] of [['/me', 'index.html'], ['/app.js', 'app.js'], ['/app.css', 'app.css'],
+for (const [path, file] of [['/me', 'index.html'], ['/app.js', 'app.js'], ['/app.css', 'app.css'], ['/cache.mjs', 'cache.mjs'],
   ...readdirSync(new URL('icons/', publicDir)).filter((file) => file.endsWith('.png')).map((file) => [`/icons/${file}`, `icons/${file}`])]) {
   assets.set(path, [media[file.slice(file.lastIndexOf('.'))], readFileSync(new URL(file, publicDir))]);
 }
@@ -165,7 +165,8 @@ export function createApp({ upstream, publicOrigin, secret }) {
     const offset = params.get('offset') ?? '0';
     if (!['today', '7d', '30d'].includes(period) || !/^\d{1,7}$/.test(offset)) throw new HTTPError(400, 'invalid_filters');
     // Held keys override this impossible key ID. If restrictions are lifted between calls, the query still matches no rows.
-    const query = new URLSearchParams({ period, offset, limit: pageSize, callerKey: '__magpie_me_self__' });
+    const limit = params.get('cache_scan') === '1' ? 500 : pageSize;
+    const query = new URLSearchParams({ period, offset, limit, callerKey: '__magpie_me_self__' });
     if (params.get('failed') === '1') query.set('failed', '1');
     const data = await get(req, key, `/v1/magpie/usage/requests?${query}`);
     if (!data || !Number.isSafeInteger(data.total) || !(Array.isArray(data.rows) || data.rows === null)) {

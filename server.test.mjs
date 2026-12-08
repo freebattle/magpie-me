@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { after, before, test } from 'node:test';
 import { createApp } from './server.mjs';
+import { advanceScan, cacheAnomaly, cacheHit, inputTokens } from './public/cache.mjs';
 
 const profile = {
   name: '团队测试', readOnly: false, limits: [],
@@ -46,8 +47,9 @@ const upstream = createServer((req, res) => {
       requestsQueried++;
       if (id === 'id-e') return reply({ total: 0, rows: [], callerKeys: [{ callerKeyId: 'id-a' }, { callerKeyId: 'id-b' }], series: [{ calls: 42 }] });
       const offset = Number(searchParams.get('offset'));
+      const limit = Number(searchParams.get('limit'));
       const count = searchParams.get('failed') === '1' ? 1 : 25;
-      const rows = Array.from({ length: Math.max(0, Math.min(20, count - offset)) }, () => ({
+      const rows = Array.from({ length: Math.max(0, Math.min(limit, count - offset)) }, () => ({
         callerKeyId: id === 'id-d' ? 'id-b' : id, status: 200, req: id === 'id-b' ? 'other-model' : 'own-model',
         in: 10, out: 5, cache_read: 30, cache_write: 0, cache_unknown: false, ProviderAccount: 'upstream-identity',
       }));
@@ -81,11 +83,46 @@ before(async () => {
 });
 after(() => { app.close(); upstream.close(); });
 
+test('cache anomalies use total input, strict thresholds and reported cache data', () => {
+  const row = (fresh, read, write = 0, unknown = false) => ({ in: fresh, cache_read: read, cache_write: write, cache_unknown: unknown });
+  assert.equal(inputTokens(row(60_000, 39_999, 1)), 100_000);
+  assert.equal(cacheAnomaly(row(60_000, 39_999, 1)), false);
+  assert.equal(cacheAnomaly(row(60_001, 39_999, 1)), true);
+  assert.equal(cacheAnomaly(row(60_001, 40_000)), true);
+  assert.equal(cacheAnomaly(row(60_003, 40_002)), false);
+  assert.equal(cacheAnomaly(row(100_001, 0, 0, true)), false);
+  assert.equal(cacheAnomaly(row(100_001, 0)), true);
+  assert.equal(cacheHit(row(100_001, 0, 0, true), 100_001), null);
+});
+
+test('cache scan preserves page boundaries when newer requests arrive', () => {
+  const row = (id, anomalous) => ({ id, in: anomalous ? 100_001 : 100, cache_read: 0 });
+  const [a, b, c, d, added] = [row('a', true), row('b', false), row('c', true), row('d', true), row('new', true)];
+  const original = [a, b, c, d];
+  const updated = [added, ...original];
+  const page = (records, offset, limit) => ({ offset, total: records.length, rows: records.slice(offset, offset + limit) });
+  const scan = { rows: [], scanned: 0, total: null, complete: false, offset: 0, previousTotal: null, boundary: null };
+  advanceScan(scan, page(original, 0, 2));
+  advanceScan(scan, page(updated, 1, 3));
+  advanceScan(scan, page(updated, 3, 3));
+  assert.equal(scan.complete, true);
+  assert.equal(scan.scanned, 4);
+  assert.deepEqual(scan.rows.map((item) => item.id), ['a', 'c', 'd']);
+  assert.ok(!scan.rows.includes(added));
+
+  const changed = { rows: [], scanned: 0, total: null, complete: false, offset: 0, previousTotal: null, boundary: null };
+  advanceScan(changed, { offset: 0, total: 4, rows: [a, b] });
+  assert.throws(() => advanceScan(changed, { offset: 1, total: 4, rows: [c, d] }), /记录发生变化/);
+});
+
 test('the public page loads while all data requires a session', async () => {
   const page = await call('/me');
   assert.equal(page.status, 200);
   assert.match(await page.text(), /请求明细/);
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+  const module = await call('/cache.mjs');
+  assert.equal(module.status, 200);
+  assert.match(module.headers.get('content-type'), /^text\/javascript/);
   for (const path of ['/api/me', '/api/model-contexts', '/api/requests', '/api/quotas']) assert.equal((await call(path)).status, 401);
 });
 
@@ -147,6 +184,21 @@ test('request pages use the current key, keep totals and timeline, ignore a supp
   assert.deepEqual((await failed.json()).rows.map((row) => row.req), ['other-model']);
 });
 
+test('cache scanning reads larger pages with the same caller scope and filters', async () => {
+  const res = await call('/api/requests?period=7d&cache_scan=1&callerKey=id-b', { headers: headers() });
+  assert.equal(res.status, 200);
+  assert.match(lastPath, /limit=500/);
+  assert.match(lastPath, /callerKey=__magpie_me_self__/);
+  const data = await res.json();
+  assert.equal(data.total, 25);
+  assert.equal(data.rows.length, 25);
+  assert.ok(data.rows.every((row) => row.req === 'own-model'));
+  const failed = await call('/api/requests?cache_scan=1&failed=1', { headers: headers() });
+  assert.equal((await failed.json()).rows.length, 1);
+  assert.match(lastPath, /failed=1/);
+  assert.match(lastPath, /limit=500/);
+});
+
 test('unrestricted keys never query the global ledger and mixed responses fail closed', async () => {
   const fullCookie = cookieOf(await login('test-unrestricted'));
   const before = requestsQueried;
@@ -154,9 +206,12 @@ test('unrestricted keys never query the global ledger and mixed responses fail c
   assert.equal(unscoped.status, 403);
   assert.equal((await unscoped.json()).error, 'unscoped_requests');
   assert.equal(requestsQueried, before);
+  assert.equal((await call('/api/requests?cache_scan=1', { headers: headers(fullCookie) })).status, 403);
+  assert.equal(requestsQueried, before);
   const mixedCookie = cookieOf(await login('test-mixed'));
   const mixed = await call('/api/requests', { headers: headers(mixedCookie) });
   assert.equal(mixed.status, 502);
+  assert.equal((await call('/api/requests?cache_scan=1', { headers: headers(mixedCookie) })).status, 502);
   const emptyCookie = cookieOf(await login('test-empty'));
   const empty = await call('/api/requests', { headers: headers(emptyCookie) });
   assert.deepEqual(await empty.json(), { total: 0, offset: 0, rows: [], series: [] });
