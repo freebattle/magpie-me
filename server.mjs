@@ -51,7 +51,22 @@ function modelContextsView(data) {
   ));
 }
 
-function ledgerView(data) {
+function requestChoices(data) {
+  const choices = (dimension) => {
+    const seen = new Set();
+    const rows = list(data.rows).map((row) => ({ id: row?.[dimension], name: row?.[dimension === 'model' ? 'model_name' : `${dimension}Name`] }));
+    return [...list(data.by?.[dimension]), ...rows].flatMap((item) => {
+      const id = item?.id;
+      if (typeof id !== 'string' || !id || id.length > 1024 || /[\x00-\x1f\x7f]/.test(id) || seen.has(id)) return [];
+      seen.add(id);
+      const name = typeof item.name === 'string' && item.name && item.name.length <= 1024 ? item.name : id;
+      return [{ id, name }];
+    });
+  };
+  return { agents: choices('agent'), providers: choices('provider'), models: choices('model') };
+}
+
+function ledgerView(data, includeChoices = false) {
   return {
     ...fields(data, ['total', 'offset', 'bucket', 'input', 'output', 'cache_read', 'cache_write', 'cache_unknown', 'cost', 'unpriced']),
     series: list(data.series).map((point) => fields(point, ['time', 'calls'])),
@@ -59,6 +74,7 @@ function ledgerView(data) {
       't', 'agent', 'agentName', 'provider', 'providerName', 'req', 'model', 'served', 'in', 'out',
       'cache_read', 'cache_write', 'cache_unknown', 'cost', 'priced', 'ttft_ms', 'ms', 'status', 'canceled',
     ])),
+    ...(includeChoices && { choices: requestChoices(data) }),
   };
 }
 
@@ -167,9 +183,16 @@ export function createApp({ upstream, publicOrigin, secret }) {
     // Held keys override this impossible key ID. If restrictions are lifted between calls, the query still matches no rows.
     const limit = params.get('cache_scan') === '1' ? 500 : pageSize;
     const query = new URLSearchParams({ period, offset, limit, callerKey: '__magpie_me_self__' });
+    for (const name of ['agent', 'provider', 'model']) {
+      const value = params.get(name);
+      if (!value) continue;
+      if (value.length > 1024 || /[\x00-\x1f\x7f]/.test(value)) throw new HTTPError(400, 'invalid_filters');
+      query.set(name, value);
+    }
     if (params.get('failed') === '1') query.set('failed', '1');
+    const includeChoices = params.get('choices') === '1' && !['agent', 'provider', 'model', 'failed'].some((name) => query.has(name));
     const data = await get(req, key, `/v1/magpie/usage/requests?${query}`);
-    if (!data || !Number.isSafeInteger(data.total) || !(Array.isArray(data.rows) || data.rows === null)) {
+    if (!data || !Number.isSafeInteger(data.total) || data.total < 0 || !(Array.isArray(data.rows) || data.rows === null)) {
       throw new HTTPError(502, 'invalid_gateway_response');
     }
     const callers = list(data.callerKeys);
@@ -177,8 +200,10 @@ export function createApp({ upstream, publicOrigin, secret }) {
     if ((data.total > 0 && !owner) || data.rows?.some((row) => !owner || row.callerKeyId !== owner)) {
       throw new HTTPError(502, 'invalid_gateway_response');
     }
-    if (data.total === 0) return { total: 0, offset: 0, rows: [], series: [] };
-    return ledgerView(data);
+    if (data.total === 0) {
+      return { total: 0, offset: 0, rows: [], series: [], ...(includeChoices && { choices: requestChoices({}) }) };
+    }
+    return ledgerView(data, includeChoices);
   }
   return createServer({ requestTimeout: 30_000 }, async (req, res) => {
     const abort = new AbortController();

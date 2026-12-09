@@ -10,7 +10,13 @@ const profile = {
   usage: { '7d': { calls: 25, errors: 1, input: 250, output: 200, cache_read: 300, cache_write: 50, cost: 1.2 } },
   models: [{ id: 'codex/gpt-test', label: '测试模型' }],
 };
-const credentials = new Map([['test-scoped', 'id-a'], ['test-other', 'id-b'], ['test-unrestricted', 'id-c'], ['test-mixed', 'id-d'], ['test-empty', 'id-e']]);
+const credentials = new Map([['test-scoped', 'id-a'], ['test-other', 'id-b'], ['test-unrestricted', 'id-c'], ['test-mixed', 'id-d'], ['test-empty', 'id-e'], ['test-filters', 'id-f']]);
+const filterRows = [
+  ...Array.from({ length: 30 }, (_, i) => ({ agent: 'client-a', provider: 'provider-a', model: 'model-a', status: i % 3 ? 200 : 500, in: 100_001, cache_read: 0, priced: true, cost: 0.25 })),
+  ...Array.from({ length: 10 }, () => ({ agent: 'client-a', provider: 'provider-b', model: 'model-b', status: 200, in: 100, priced: true, cost: 0.5 })),
+  ...Array.from({ length: 5 }, () => ({ agent: 'client-b', provider: 'provider-a', model: 'model-a', status: 200, in: 100, priced: true, cost: 1 })),
+  ...Array.from({ length: 2 }, () => ({ agent: 'client-b', provider: 'provider-b', model: 'model-b', status: 200, in: 100, priced: false })),
+].map((row) => ({ ...row, req: row.model, callerKeyId: 'id-f' }));
 let lastAuth;
 let lastPath;
 let requestsQueried = 0;
@@ -45,9 +51,18 @@ const upstream = createServer((req, res) => {
     ] });
     case '/v1/magpie/usage/requests': {
       requestsQueried++;
-      if (id === 'id-e') return reply({ total: 0, rows: [], callerKeys: [{ callerKeyId: 'id-a' }, { callerKeyId: 'id-b' }], series: [{ calls: 42 }] });
+      if (id === 'id-e') return reply({ total: 0, rows: [], callerKeys: [{ callerKeyId: 'id-a' }, { callerKeyId: 'id-b' }], series: [{ calls: 42 }], by: { model: [{ id: 'private-model' }] } });
       const offset = Number(searchParams.get('offset'));
       const limit = Number(searchParams.get('limit'));
+      if (id === 'id-f') {
+        const matched = filterRows.filter((row) => ['agent', 'provider', 'model'].every((key) => !searchParams.get(key) || searchParams.get(key) === row[key]) && (searchParams.get('failed') !== '1' || row.status >= 400));
+        return reply({ offset: Math.min(offset, matched.length), total: matched.length, rows: matched.slice(offset, offset + limit),
+          cost: matched.reduce((sum, row) => sum + (row.priced ? row.cost : 0), 0), unpriced: matched.filter((row) => !row.priced).length,
+          by: { agent: [{ id: 'client-a', name: '客户端 A', private: 'hidden' }, { id: 'client-b', name: '客户端 B' }],
+            provider: [{ id: 'provider-a', name: '供应商 A' }, { id: 'provider-b', name: '供应商 B' }],
+            model: [{ id: 'model-a', name: '模型 A' }, { id: 'model-b', name: '模型 B' }] },
+          agents: [{ id: 'private-agent' }], providers: [{ id: 'private-provider' }], callerKeys: [{ callerKeyId: id }] });
+      }
       const count = searchParams.get('failed') === '1' ? 1 : 25;
       const rows = Array.from({ length: Math.max(0, Math.min(limit, count - offset)) }, () => ({
         callerKeyId: id === 'id-d' ? 'id-b' : id, status: 200, req: id === 'id-b' ? 'other-model' : 'own-model',
@@ -223,6 +238,67 @@ test('cache scanning reads larger pages with the same caller scope and filters',
   assert.match(lastPath, /limit=500/);
 });
 
+test('request filters combine across pages and cache scans with scoped totals', async () => {
+  const scoped = cookieOf(await login('test-filters'));
+  const filter = new URLSearchParams({ period: '7d', agent: 'client-a', provider: 'provider-a', model: 'model-a', callerKey: 'id-b' });
+  const first = await call(`/api/requests?${filter}`, { headers: headers(scoped) });
+  const firstData = await first.json();
+  assert.equal(first.status, 200);
+  assert.equal(firstData.total, 30);
+  assert.equal(firstData.rows.length, 20);
+  assert.equal(firstData.cost, 7.5);
+  assert.ok(firstData.rows.every((row) => row.agent === 'client-a' && row.provider === 'provider-a' && row.model === 'model-a'));
+  let forwarded = new URL(lastPath, origin).searchParams;
+  assert.equal(forwarded.get('callerKey'), '__magpie_me_self__');
+  assert.equal(forwarded.get('agent'), 'client-a');
+  assert.equal(forwarded.get('provider'), 'provider-a');
+  assert.equal(forwarded.get('model'), 'model-a');
+
+  filter.set('offset', '20');
+  const second = await call(`/api/requests?${filter}`, { headers: headers(scoped) });
+  assert.equal((await second.json()).rows.length, 10);
+  filter.set('offset', '0');
+  filter.set('cache_scan', '1');
+  filter.set('failed', '1');
+  const failed = await call(`/api/requests?${filter}`, { headers: headers(scoped) });
+  const failedData = await failed.json();
+  assert.equal(failedData.total, 10);
+  assert.equal(failedData.cost, 2.5);
+  assert.equal(failedData.rows.length, 10);
+  assert.ok(failedData.rows.every((row) => row.status === 500));
+  forwarded = new URL(lastPath, origin).searchParams;
+  assert.equal(forwarded.get('limit'), '500');
+  assert.equal(forwarded.get('callerKey'), '__magpie_me_self__');
+  for (const key of ['agent', 'provider', 'model', 'failed']) assert.equal(forwarded.get(key), filter.get(key));
+
+  const injected = new URLSearchParams({ agent: 'client-a&callerKey=id-b' });
+  const empty = await call(`/api/requests?${injected}`, { headers: headers(scoped) });
+  assert.equal((await empty.json()).total, 0);
+  forwarded = new URL(lastPath, origin).searchParams;
+  assert.equal(forwarded.get('agent'), 'client-a&callerKey=id-b');
+  assert.equal(forwarded.get('callerKey'), '__magpie_me_self__');
+  const invalid = await call(`/api/requests?${new URLSearchParams({ model: 'x\u0000y' })}`, { headers: headers(scoped) });
+  assert.equal(invalid.status, 400);
+});
+
+test('filter choices contain only scoped dimensions and do not expose private metadata', async () => {
+  const scoped = cookieOf(await login('test-filters'));
+  const response = await call('/api/requests?choices=1', { headers: headers(scoped) });
+  const data = await response.json();
+  assert.equal(data.total, 47);
+  assert.deepEqual(data.choices, {
+    agents: [{ id: 'client-a', name: '客户端 A' }, { id: 'client-b', name: '客户端 B' }],
+    providers: [{ id: 'provider-a', name: '供应商 A' }, { id: 'provider-b', name: '供应商 B' }],
+    models: [{ id: 'model-a', name: '模型 A' }, { id: 'model-b', name: '模型 B' }],
+  });
+  assert.doesNotMatch(JSON.stringify(data), /private|callerKey/);
+  const filtered = await call('/api/requests?choices=1&agent=client-a', { headers: headers(scoped) });
+  assert.equal(Object.hasOwn(await filtered.json(), 'choices'), false);
+  const emptyCookie = cookieOf(await login('test-empty'));
+  const empty = await call('/api/requests?choices=1', { headers: headers(emptyCookie) });
+  assert.deepEqual((await empty.json()).choices, { agents: [], providers: [], models: [] });
+});
+
 test('unrestricted keys never query the global ledger and mixed responses fail closed', async () => {
   const fullCookie = cookieOf(await login('test-unrestricted'));
   const before = requestsQueried;
@@ -231,11 +307,13 @@ test('unrestricted keys never query the global ledger and mixed responses fail c
   assert.equal((await unscoped.json()).error, 'unscoped_requests');
   assert.equal(requestsQueried, before);
   assert.equal((await call('/api/requests?cache_scan=1', { headers: headers(fullCookie) })).status, 403);
+  assert.equal((await call('/api/requests?choices=1', { headers: headers(fullCookie) })).status, 403);
   assert.equal(requestsQueried, before);
   const mixedCookie = cookieOf(await login('test-mixed'));
   const mixed = await call('/api/requests', { headers: headers(mixedCookie) });
   assert.equal(mixed.status, 502);
   assert.equal((await call('/api/requests?cache_scan=1', { headers: headers(mixedCookie) })).status, 502);
+  assert.equal((await call('/api/requests?choices=1', { headers: headers(mixedCookie) })).status, 502);
   const emptyCookie = cookieOf(await login('test-empty'));
   const empty = await call('/api/requests', { headers: headers(emptyCookie) });
   assert.deepEqual(await empty.json(), { total: 0, offset: 0, rows: [], series: [] });

@@ -128,9 +128,10 @@ input[type=checkbox] { accent-color: var(--accent); margin: 0; width: 16px; heig
 .mini-card .provider-icon img { width: 17px; height: 17px; }
 .mini-card strong { font-size: 13px; overflow-wrap: anywhere; }
 .mini-card .quota-value { margin-left: auto; text-align: right; font-size: 12px; font-weight: 680; color: #51409a; white-space: nowrap; }
-.request-amount { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; padding: 10px 17px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
-.request-amount strong { color: var(--ink); font-size: 18px; font-variant-numeric: tabular-nums; }
-#amount-note { font-size: 11px; }
+.request-summary { display: flex; align-items: baseline; flex-wrap: wrap; gap: 10px 25px; padding: 10px 17px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+.request-metric { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; }
+.request-metric strong { color: var(--ink); font-size: 18px; font-variant-numeric: tabular-nums; }
+.request-metric span:last-child { font-size: 11px; }
 .table-scroll { overflow-x: auto; border-radius: 0 0 14px 14px; }
 .data-table { width: 100%; border-collapse: collapse; text-align: left; font-size: 12px; font-variant-numeric: tabular-nums; }
 .data-table th { font-size: 11px; font-weight: 690; color: #615b72; background: #f7f6fa; white-space: nowrap; }
@@ -160,6 +161,10 @@ input[type=checkbox] { accent-color: var(--accent); margin: 0; width: 16px; heig
 #page-jump { display: flex; align-items: center; gap: 6px; }
 #page-number { width: 65px; border: 1px solid #ded9e9; border-radius: 8px; padding: 7px; color: var(--ink); }
 .request-toolbar { flex-wrap: wrap; }
+.request-selects { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 9px; }
+.request-selects label { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--muted); font-size: 13px; white-space: nowrap; }
+.request-selects select { min-width: 0; width: 100%; background: white; color: var(--ink); border: 1px solid #ded9e9; border-radius: 9px; padding: 9px 10px; }
+#request-choices-status:not([hidden]) { margin-top: -8px; }
 .section-heading { margin-bottom: 9px; }
 .quota-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 255px), 1fr)); gap: 13px; }
 .quota-grid > .empty { grid-column: 1/-1; border: 1px solid var(--line); border-radius: 13px; background: white; }

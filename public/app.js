@@ -27,7 +27,8 @@ const messages = {
   invalid_gateway_response: 'Magpie 返回的数据暂时无法读取。',
   unscoped_requests: '请求明细需要为这把 Key 设置预算、模型或账号范围。',
 };
-const state = { profile: null, tab: 'overview', selectedPeriods: {}, ledger: null, anomalyScan: null, quotas: null, modelContexts: null, offset: 0 };
+const state = { profile: null, tab: 'overview', selectedPeriods: {}, ledger: null, anomalyScan: null, requestChoices: null, requestTotal: null, quotas: null, modelContexts: null, offset: 0 };
+const requestSelects = { agent: ['request-agent', 'agents', '全部客户端'], provider: ['request-provider', 'providers', '全部供应商'], model: ['request-model', 'models', '全部模型'] };
 const activePeriod = () => state.selectedPeriods[state.tab] ?? 'today';
 const pageSize = 20;
 let requestTask;
@@ -110,12 +111,14 @@ function gate(message = '') {
   requestTask?.abort();
   quotaTask?.abort();
   modelTask?.abort();
-  Object.assign(state, { profile: null, ledger: null, anomalyScan: null, quotas: null, modelContexts: null, selectedPeriods: {}, offset: 0 });
+  Object.assign(state, { profile: null, ledger: null, anomalyScan: null, requestChoices: null, requestTotal: null, quotas: null, modelContexts: null, selectedPeriods: {}, offset: 0 });
   $('model-search').value = '';
   $('model-provider').value = '';
   $('model-context-status').textContent = '';
   $('failed').checked = false;
   $('cache-anomaly').checked = false;
+  for (const [id, , allLabel] of Object.values(requestSelects)) $(id).replaceChildren(new Option(allLabel, ''));
+  $('request-choices-status').hidden = true;
   for (const id of ['account-name', 'stats', 'chart', 'quota-preview', 'recent', 'request-table', 'request-range', 'limits', 'quota-cards', 'model-list', 'model-count']) $(id).replaceChildren();
   $('account-name').removeAttribute('title');
   $('dashboard').hidden = true;
@@ -290,6 +293,46 @@ function renderPagination(data, incomplete = false) {
   $('next').disabled = data.offset + pageSize >= data.total;
   if (document.activeElement !== $('page-number')) $('page-number').value = String(Math.floor(data.offset / pageSize) + 1);
 }
+function requestFilters() {
+  return Object.fromEntries(Object.entries(requestSelects).map(([name, [id]]) => [name, $(id).value]).filter(([, value]) => value));
+}
+function applyRequestChoices(period, data) {
+  state.requestChoices = { period };
+  state.requestTotal = data.total;
+  for (const [id, group, allLabel] of Object.values(requestSelects)) {
+    const select = $(id);
+    const selected = select.value;
+    const selectedLabel = select.selectedOptions[0]?.textContent || selected;
+    const choices = Array.isArray(data.choices?.[group]) ? data.choices[group] : [];
+    const options = choices.map(({ id: value, name }) => new Option(name === value ? value : `${name} · ${value}`, value));
+    if (selected && !choices.some((choice) => choice.id === selected)) options.push(new Option(selectedLabel, selected));
+    select.replaceChildren(new Option(allLabel, ''), ...options);
+    select.value = selected;
+  }
+  $('request-choices-status').hidden = true;
+}
+function requestChoicesError() {
+  $('request-choices-status').textContent = '筛选选项或对照总数暂时无法读取，请刷新重试。';
+  $('request-choices-status').hidden = false;
+}
+function renderRequestCounts(view, scan) {
+  const anomalous = $('cache-anomaly').checked;
+  const hasScan = anomalous && scan?.total !== null && scan?.total !== undefined;
+  const count = hasScan ? scan.rows.length : anomalous ? undefined : view?.data?.total;
+  const denominator = anomalous ? (hasScan ? scan.scanned : undefined) : state.requestTotal;
+  const failed = anomalous ? scan?.error : view?.error;
+  $('count-value').textContent = Number.isSafeInteger(count) && !failed ? number.format(count) : '—';
+  $('count-note').textContent = failed ? '读取失败' : count === undefined ? '正在读取' : anomalous ? (scan.complete ? '全部筛选结果' : '已筛查部分') : '全部匹配请求';
+  $('ratio-value').textContent = '—';
+  if (failed) $('ratio-note').textContent = '读取失败';
+  else if (!Number.isSafeInteger(count) || !Number.isSafeInteger(denominator)) $('ratio-note').textContent = $('request-choices-status').hidden ? '正在读取对照总数' : '对照总数读取失败';
+  else if (count > denominator) $('ratio-note').textContent = '请求记录发生变化，请刷新';
+  else if (!denominator) $('ratio-note').textContent = '暂无可统计请求';
+  else {
+    $('ratio-value').textContent = pct(100 * count / denominator);
+    $('ratio-note').textContent = anomalous ? (scan.complete ? '占筛选请求' : '占已筛查请求') : '占本时段全部请求';
+  }
+}
 function renderRequestAmount(view, scan) {
   const anomalous = $('cache-anomaly').checked;
   $('amount-label').textContent = anomalous ? '缓存异常金额' : '请求金额';
@@ -332,6 +375,7 @@ function renderLedger() {
   if (state.tab !== 'requests') return;
   const scan = $('cache-anomaly').checked ? state.anomalyScan : null;
   renderRequestAmount(view, scan);
+  renderRequestCounts(view, scan);
   $('cache-scan-status').hidden = !scan;
   if (scan) {
     $('cache-scan-status').textContent = scan.error ? `筛查中断：${scan.error}，请刷新重试。` : scan.total === null ? '正在筛查请求…' :
@@ -350,13 +394,13 @@ function renderLedger() {
   $('request-table').replaceChildren(view?.data ? tableFor(view.data.rows) : empty(view?.error || '正在读取请求明细…'));
   renderPagination(view?.data);
 }
-async function scanAnomalies(task, period, failed) {
+async function scanAnomalies(task, period, filters, failed) {
   const scan = { rows: [], cost: 0, unpriced: 0, scanned: 0, total: null, complete: false, error: '', offset: 0, previousTotal: null, boundary: null };
   state.anomalyScan = scan;
   renderLedger();
   while (!task.signal.aborted) {
     const offset = scan.boundary === null ? scan.offset : scan.offset - 1;
-    const query = new URLSearchParams({ period, offset, cache_scan: '1' });
+    const query = new URLSearchParams({ period, offset, cache_scan: '1', ...filters });
     if (failed) query.set('failed', '1');
     const data = await api(`requests?${query}`, { signal: task.signal });
     if (task.signal.aborted) return;
@@ -367,30 +411,61 @@ async function scanAnomalies(task, period, failed) {
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
 }
+async function loadRequestChoices(task, period) {
+  const query = new URLSearchParams({ period, offset: 0, choices: '1' });
+  const data = await api(`requests?${query}`, { signal: task.signal });
+  if (!task.signal.aborted) applyRequestChoices(period, data);
+}
 async function loadLedger() {
   requestTask?.abort();
   const task = new AbortController();
   requestTask = task;
   const period = activePeriod();
-  const anomalous = state.tab === 'requests' && $('cache-anomaly').checked;
-  const failed = state.tab === 'requests' && $('failed').checked;
-  const query = new URLSearchParams({ period, offset: state.tab === 'requests' ? state.offset : 0 });
+  const requests = state.tab === 'requests';
+  const anomalous = requests && $('cache-anomaly').checked;
+  const failed = requests && $('failed').checked;
+  const filters = requests ? requestFilters() : {};
+  const filtered = failed || Object.keys(filters).length > 0;
+  const query = new URLSearchParams({ period, offset: requests ? state.offset : 0, ...filters });
   if (failed) query.set('failed', '1');
+  if (requests && !filtered) query.set('choices', '1');
   state.ledger = null;
   state.anomalyScan = null;
+  state.requestTotal = null;
+  if (requests) $('request-choices-status').hidden = true;
   renderLedger();
   try {
     if (anomalous) {
-      await scanAnomalies(task, period, failed);
+      if (state.requestChoices?.period !== period) {
+        try { await loadRequestChoices(task, period); }
+        catch (error) {
+          if (task.signal.aborted) return;
+          if (error.status === 401) return gate(error.message);
+          requestChoicesError();
+        }
+      }
+      if (!task.signal.aborted) await scanAnomalies(task, period, filters, failed);
       return;
     }
     const data = await api(`requests?${query}`, { signal: task.signal });
     if (task.signal.aborted) return;
-    if (state.tab === 'requests' && state.offset && state.offset >= data.total) {
+    if (requests && state.offset && state.offset >= data.total) {
       state.offset = Math.max(0, Math.floor((data.total - 1) / pageSize) * pageSize);
       return loadLedger();
     }
     state.ledger = { data };
+    if (requests) {
+      if (!filtered) applyRequestChoices(period, data);
+      else {
+        renderLedger();
+        try { await loadRequestChoices(task, period); }
+        catch (error) {
+          if (task.signal.aborted) return;
+          if (error.status === 401) return gate(error.message);
+          requestChoicesError();
+        }
+      }
+    }
   } catch (error) {
     if (task.signal.aborted) return;
     if (error.status === 401) return gate(error.message);
@@ -600,8 +675,11 @@ $('anomaly-link').addEventListener('click', () => {
   state.offset = 0;
   $('failed').checked = false;
   $('cache-anomaly').checked = true;
+  for (const [id] of Object.values(requestSelects)) $(id).value = '';
 });
-for (const id of ['failed', 'cache-anomaly']) $(id).addEventListener('change', () => { state.offset = 0; loadLedger(); });
+for (const id of ['failed', 'cache-anomaly', ...Object.values(requestSelects).map(([id]) => id)]) {
+  $(id).addEventListener('change', () => { state.offset = 0; loadLedger(); });
+}
 function goToOffset(offset) {
   state.offset = offset;
   if ($('cache-anomaly').checked) renderLedger();
@@ -625,7 +703,7 @@ $('page-jump').addEventListener('submit', (event) => {
   input.value = String(Math.min(page, lastPage));
   goToOffset((Number(input.value) - 1) * pageSize);
 });
-$('request-refresh').addEventListener('click', loadLedger);
+$('request-refresh').addEventListener('click', () => { state.requestChoices = null; loadLedger(); });
 $('quota-refresh').addEventListener('click', async () => {
   $('quota-refresh').disabled = true;
   try { await loadQuotas(); } finally { $('quota-refresh').disabled = false; }
