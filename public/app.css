@@ -128,6 +128,9 @@ input[type=checkbox] { accent-color: var(--accent); margin: 0; width: 16px; heig
 .mini-card .provider-icon img { width: 17px; height: 17px; }
 .mini-card strong { font-size: 13px; overflow-wrap: anywhere; }
 .mini-card .quota-value { margin-left: auto; text-align: right; font-size: 12px; font-weight: 680; color: #51409a; white-space: nowrap; }
+.request-amount { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; padding: 10px 17px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+.request-amount strong { color: var(--ink); font-size: 18px; font-variant-numeric: tabular-nums; }
+#amount-note { font-size: 11px; }
 .table-scroll { overflow-x: auto; border-radius: 0 0 14px 14px; }
 .data-table { width: 100%; border-collapse: collapse; text-align: left; font-size: 12px; font-variant-numeric: tabular-nums; }
 .data-table th { font-size: 11px; font-weight: 690; color: #615b72; background: #f7f6fa; white-space: nowrap; }

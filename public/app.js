@@ -290,6 +290,37 @@ function renderPagination(data, incomplete = false) {
   $('next').disabled = data.offset + pageSize >= data.total;
   if (document.activeElement !== $('page-number')) $('page-number').value = String(Math.floor(data.offset / pageSize) + 1);
 }
+function renderRequestAmount(view, scan) {
+  const anomalous = $('cache-anomaly').checked;
+  $('amount-label').textContent = anomalous ? '缓存异常金额' : '请求金额';
+  let amount;
+  let unpriced;
+  let scope;
+  if (anomalous) {
+    if (scan?.error) {
+      $('amount-value').textContent = '—';
+      $('amount-note').textContent = '筛查中断';
+      return;
+    }
+    if (scan?.total !== null && scan?.total !== undefined) {
+      amount = scan.cost;
+      unpriced = scan.unpriced;
+      scope = scan.complete ? '全部筛选结果' : '已筛查部分';
+    }
+  } else if (view?.data) {
+    amount = view.data.total === 0 ? 0 : view.data.cost;
+    unpriced = view.data.total === 0 ? 0 : view.data.unpriced;
+    scope = '全部匹配请求';
+  }
+  if (!Number.isFinite(amount)) {
+    $('amount-value').textContent = '—';
+    $('amount-note').textContent = view?.error ? '读取失败' : scope ? '网关未提供金额统计' : '正在读取';
+    return;
+  }
+  $('amount-value').textContent = price.format(n(amount));
+  const note = Number.isSafeInteger(unpriced) && unpriced >= 0 ? (unpriced ? `${number.format(unpriced)} 笔未计价` : '按网关计价') : '未计价数量未知';
+  $('amount-note').textContent = `${scope} · ${note}`;
+}
 function renderLedger() {
   const view = state.ledger;
   if (state.tab === 'overview') {
@@ -300,6 +331,7 @@ function renderLedger() {
   }
   if (state.tab !== 'requests') return;
   const scan = $('cache-anomaly').checked ? state.anomalyScan : null;
+  renderRequestAmount(view, scan);
   $('cache-scan-status').hidden = !scan;
   if (scan) {
     $('cache-scan-status').textContent = scan.error ? `筛查中断：${scan.error}，请刷新重试。` : scan.total === null ? '正在筛查请求…' :
@@ -319,7 +351,7 @@ function renderLedger() {
   renderPagination(view?.data);
 }
 async function scanAnomalies(task, period, failed) {
-  const scan = { rows: [], scanned: 0, total: null, complete: false, error: '', offset: 0, previousTotal: null, boundary: null };
+  const scan = { rows: [], cost: 0, unpriced: 0, scanned: 0, total: null, complete: false, error: '', offset: 0, previousTotal: null, boundary: null };
   state.anomalyScan = scan;
   renderLedger();
   while (!task.signal.aborted) {

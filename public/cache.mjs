@@ -35,7 +35,12 @@ export function advanceScan(scan, data) {
   const offset = data.offset + data.rows.length;
   const complete = scanned >= total;
   if (!complete && (!batch.length || offset >= data.total)) throw new Error('筛查期间请求记录发生变化');
-  scan.rows.push(...batch.filter(cacheAnomaly));
+  const matched = batch.filter(cacheAnomaly);
+  scan.rows.push(...matched);
+  for (const row of matched) {
+    if (row.priced && Number.isFinite(row.cost)) scan.cost += count(row.cost);
+    else scan.unpriced++;
+  }
   Object.assign(scan, { total, scanned, offset, complete, previousTotal: data.total });
   if (batch.length) scan.boundary = JSON.stringify(batch.at(-1));
 }

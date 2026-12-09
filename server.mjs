@@ -53,7 +53,7 @@ function modelContextsView(data) {
 
 function ledgerView(data) {
   return {
-    ...fields(data, ['total', 'offset', 'bucket', 'input', 'output', 'cache_read', 'cache_write', 'cache_unknown']),
+    ...fields(data, ['total', 'offset', 'bucket', 'input', 'output', 'cache_read', 'cache_write', 'cache_unknown', 'cost', 'unpriced']),
     series: list(data.series).map((point) => fields(point, ['time', 'calls'])),
     rows: list(data.rows).map((row) => fields(row, [
       't', 'agent', 'agentName', 'provider', 'providerName', 'req', 'model', 'served', 'in', 'out',

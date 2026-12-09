@@ -54,6 +54,7 @@ const upstream = createServer((req, res) => {
         in: 10, out: 5, cache_read: 30, cache_write: 0, cache_unknown: false, ProviderAccount: 'upstream-identity',
       }));
       return reply({ offset, total: count, bucket: 'day', rows, cache_read: 300, cache_unknown: 9, input: 250,
+        cost: searchParams.get('failed') === '1' ? 0.75 : 2.5, unpriced: searchParams.get('failed') === '1' ? 1 : 2,
         series: [{ time: '2026-12-02T00:00:00Z', calls: 7, by: { callerKey: 'private' } }],
         callerKeys: [{ callerKeyId: id }], accounts: ['private'] });
     }
@@ -96,23 +97,41 @@ test('cache anomalies use total input, strict thresholds and reported cache data
 });
 
 test('cache scan preserves page boundaries when newer requests arrive', () => {
-  const row = (id, anomalous) => ({ id, in: anomalous ? 100_001 : 100, cache_read: 0 });
-  const [a, b, c, d, added] = [row('a', true), row('b', false), row('c', true), row('d', true), row('new', true)];
+  const row = (id, anomalous, cost, priced) => ({ id, in: anomalous ? 100_001 : 100, cache_read: 0, cost, priced });
+  const [a, b, c, d, added] = [row('a', true, 2.5, true), row('b', false, 99, true), row('c', true, 1.25, true), row('d', true, 10, false), row('new', true, 100, true)];
   const original = [a, b, c, d];
   const updated = [added, ...original];
   const page = (records, offset, limit) => ({ offset, total: records.length, rows: records.slice(offset, offset + limit) });
-  const scan = { rows: [], scanned: 0, total: null, complete: false, offset: 0, previousTotal: null, boundary: null };
+  const scan = { rows: [], cost: 0, unpriced: 0, scanned: 0, total: null, complete: false, offset: 0, previousTotal: null, boundary: null };
   advanceScan(scan, page(original, 0, 2));
+  assert.equal(scan.cost, 2.5);
+  assert.equal(scan.unpriced, 0);
   advanceScan(scan, page(updated, 1, 3));
   advanceScan(scan, page(updated, 3, 3));
+  assert.equal(scan.cost, 3.75);
+  assert.equal(scan.unpriced, 1);
   assert.equal(scan.complete, true);
   assert.equal(scan.scanned, 4);
   assert.deepEqual(scan.rows.map((item) => item.id), ['a', 'c', 'd']);
   assert.ok(!scan.rows.includes(added));
 
-  const changed = { rows: [], scanned: 0, total: null, complete: false, offset: 0, previousTotal: null, boundary: null };
+  const changed = { rows: [], cost: 0, unpriced: 0, scanned: 0, total: null, complete: false, offset: 0, previousTotal: null, boundary: null };
   advanceScan(changed, { offset: 0, total: 4, rows: [a, b] });
   assert.throws(() => advanceScan(changed, { offset: 1, total: 4, rows: [c, d] }), /记录发生变化/);
+});
+
+test('cache amounts exclude unpriced and missing costs but keep priced zero', () => {
+  const scan = { rows: [], cost: 0, unpriced: 0, scanned: 0, total: null, complete: false, offset: 0, previousTotal: null, boundary: null };
+  const rows = [
+    { in: 100_001, priced: true, cost: 0 },
+    { in: 100_001, priced: false, cost: 8 },
+    { in: 100_001, priced: true },
+    { in: 99_999, priced: true, cost: 12 },
+  ];
+  advanceScan(scan, { offset: 0, total: rows.length, rows });
+  assert.equal(scan.cost, 0);
+  assert.equal(scan.unpriced, 2);
+  assert.equal(scan.rows.length, 3);
 });
 
 test('the public page loads while all data requires a session', async () => {
@@ -175,13 +194,18 @@ test('request pages use the current key, keep totals and timeline, ignore a supp
   assert.equal(data.rows.length, 5);
   assert.equal(data.rows[0].req, 'own-model');
   assert.equal(data.cache_unknown, 9);
+  assert.equal(data.cost, 2.5);
+  assert.equal(data.unpriced, 2);
   assert.deepEqual(data.series, [{ time: '2026-12-02T00:00:00Z', calls: 7 }]);
   assert.doesNotMatch(JSON.stringify(data), /callerKey|other-model|upstream-identity|private/);
   const other = cookieOf(await login('test-other'));
   const failed = await call('/api/requests?failed=1', { headers: headers(other) });
   assert.match(lastPath, /period=today/);
   assert.match(lastPath, /failed=1/);
-  assert.deepEqual((await failed.json()).rows.map((row) => row.req), ['other-model']);
+  const failedData = await failed.json();
+  assert.deepEqual(failedData.rows.map((row) => row.req), ['other-model']);
+  assert.equal(failedData.cost, 0.75);
+  assert.equal(failedData.unpriced, 1);
 });
 
 test('cache scanning reads larger pages with the same caller scope and filters', async () => {
